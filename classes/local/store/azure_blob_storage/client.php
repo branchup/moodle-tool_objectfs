@@ -18,9 +18,16 @@ namespace tool_objectfs\local\store\azure_blob_storage;
 
 use admin_settingpage;
 use coding_exception;
+use core\clock;
+use core\di;
+use core\url;
+use DateInterval;
+use DateTimeZone;
 use Exception;
 use GuzzleHttp\Psr7\Utils;
+use tool_objectfs\local\manager;
 use tool_objectfs\local\store\object_client_base;
+use tool_objectfs\local\store\signed_url;
 use local_azureblobstorage\api;
 use local_azureblobstorage\stream_wrapper;
 use stdClass;
@@ -37,6 +44,8 @@ use Throwable;
 class client extends object_client_base {
     /** @var api $api Azure API */
     protected api $api;
+    /** @var user_delegation_key_service $userdelegationservice User delegation key service */
+    protected user_delegation_key_service $userdelegationservice;
 
     /**
      * Creates object client
@@ -51,6 +60,123 @@ class client extends object_client_base {
         $this->api = new api($config->azure_accountname, $config->azure_container, $config->azure_sastoken);
         $this->config = $config;
         $this->maxupload = api::MAX_BLOCK_SIZE;
+        $this->expirationtime = $config->expirationtime;
+        $this->presignedminfilesize = $config->presignedminfilesize;
+        $this->enablepresignedurls = $config->enablepresignedurls;
+
+        $signedurlsmanageditentityclientid = $config->azure_signedurls_manageditentity_clientid ?? null;
+        $this->userdelegationservice = new user_delegation_key_service(
+            $config->azure_accountname,
+            new managed_identity_auth('https://storage.azure.com/', $signedurlsmanageditentityclientid ?: null)
+        );
+    }
+
+    protected function generate_blob_sas_query_parameters($blobpath, $headers) {
+        $clock = di::get(clock::class);
+        $now = $clock->now()->setTimezone(new DateTimeZone('UTC'));
+        $expirests = $this->get_expiration_time($now->getTimestamp(), manager::get_header($headers, 'Expires'));
+
+        $dtformat = 'Y-m-d\TH:i:s\Z';
+        $sv = '2020-12-06';
+        $sp = 'r';
+        $st = $now->sub(new DateInterval('PT5M'))->format($dtformat);
+        $se = $now->setTimestamp($expirests)->format($dtformat);
+        $spr = 'https';
+        $sr = 'b';
+
+        $account = $this->config->azure_accountname;
+        $container = $this->config->azure_container;
+        $canonicalizedResource = "/blob/$account/$container/$blobpath";
+
+        $rscc = $headers['cache-control'] ?? '';
+        $rscd = $headers['content-disposition'] ?? '';
+        $rsce = $headers['content-encoding'] ?? '';
+        $rscl = $headers['content-language'] ?? '';
+        $rsct = $headers['content-type'] ?? '';
+
+        $signingkey = $this->userdelegationservice->get_signing_key();
+        $skoid = $signingkey->signedoid;
+        $sktid = $signingkey->signedtid;
+        $skt = $signingkey->signedstart;
+        $ske = $signingkey->signedexpiry;
+        $skv = $signingkey->signedversion;
+        $sks = $signingkey->signedservice;
+
+        $parts = [
+            'signedPermissions' => $sp,
+            'signedStart' => $st,
+            'signedExpiry' => $se,
+            'canonicalizedResource' => $canonicalizedResource,
+            'signedKeyObjectId' => $skoid,
+            'signedKeyTenantId' => $sktid,
+            'signedKeyStart' => $skt,
+            'signedKeyExpiry' => $ske,
+            'signedKeyService' => $sks,
+            'signedKeyVersion' => $skv,
+            'signedAuthorizedUserObjectId' => '',
+            'signedUnauthorizedUserObjectId' => '',
+            'signedCorrelationId' => '',
+            'signedIP' => '',
+            'signedProtocol' => $spr,
+            'signedVersion' => $sv,
+            'signedResource' => $sr,
+            'signedSnapshotTime' => '',
+            'signedEncryptionScope' => '',
+            'rscc' => $rscc,
+            'rscd' => $rscd,
+            'rsce' => $rsce,
+            'rscl' => $rscl,
+            'rsct' => $rsct,
+        ];
+        $stringtosign = implode("\n", $parts);
+        $signature = base64_encode(hash_hmac('sha256', $stringtosign, $signingkey->value, true));
+
+        $qs = http_build_query([
+            'sp' => $sp,
+            'st' => $st,
+            'se' => $se,
+            'sv' => $sv,
+            'skoid' => $skoid,
+            'sktid' => $sktid,
+            'skt' => $skt,
+            'ske' => $ske,
+            'sks' => $sks,
+            'skv' => $skv,
+            'spr' => $spr,
+            'sr' => $sr,
+            'rscc' => $rscc,
+            'rscd' => $rscd,
+            'rsce' => $rsce,
+            'rscl' => $rscl,
+            'rsct' => $rsct,
+            'sig' => $signature,
+        ], '', '&');
+
+        return ['qs' => $qs, 'expires' => $expirests];
+    }
+
+    /**
+     * Generates pre-signed URL (SAS blob URL) to Azure file from its hash.
+     *
+     * @param string $contenthash File content hash.
+     * @param array $headers Request headers.
+     * @return signed_url
+     */
+    public function generate_presigned_url($contenthash, $headers = []) {
+        $key = $this->get_filepath_from_hash($contenthash);
+        $account = $this->config->azure_accountname;
+        $container = $this->config->azure_container;
+
+        $segments = explode('/', $key);
+        $encodedsegments = array_map('rawurlencode', $segments);
+        $encodedpath = implode('/', $encodedsegments);
+
+        $baseurl = 'https://' . rawurlencode($account) . '.blob.core.windows.net/' .
+            rawurlencode($container) . '/' . $encodedpath;
+        ['qs' => $qs, 'expires' => $expires] = $this->generate_blob_sas_query_parameters($key, $headers);
+        $url = $baseurl . '?' . $qs;
+
+        return new signed_url(new url($url), $expires);
     }
 
     /**
@@ -116,6 +242,47 @@ class client extends object_client_base {
     }
 
     /**
+     * Returns expiration timestamp for pre-signed URL.
+     *
+     * @param int $now Now timestamp
+     * @param mixed $expires 'Expires' header
+     * @return int
+     */
+    public function get_expiration_time($now, $expires) {
+        if (is_string($expires)) {
+            // Convert to a valid timestamp.
+            $expires = strtotime($expires);
+        }
+        // Invalid or already expired:
+        // If it's set to 0 or strtotime() returned false,
+        // set it to default + 1 min as a healthy margin.
+        if (empty($expires)) {
+            $expires = $now + $this->expirationtime + MINSECS;
+        }
+        // Expiry too short, push it out to the next 2 minutes (will round down later):
+        // If it's already expired or expires less than 2 minutes, set it to 2
+        // minutes. This works together with rounding down later on to ensure a
+        // non zero expiry time, and a minimum expiry of 1 minute.
+        if ($expires < $now + (2 * MINSECS)) {
+            $expires = $now + (2 * MINSECS);
+        }
+        // Checks upper bound:
+        // The expiration date of a signature version 4 presigned URL must be
+        // less than one week. So if it's greater than a week set it to 1 week.
+        // Use MINSECS as a healthy margin of error.
+        if ($expires - $now > WEEKSECS - MINSECS) {
+            $expires = $now + WEEKSECS - MINSECS;
+        }
+        // Rounds (down) to nearest minute:
+        // With our new expiry time, ensure we round down to the nearest minute
+        // (#457) to ensure expiry of potentially the same file will use the
+        // same URL, and will result in less duplicate requests.
+        $expires -= ($expires % MINSECS);
+
+        return $expires;
+    }
+
+    /**
      * Deletes a given file
      * @param string $fullpath
      */
@@ -140,6 +307,15 @@ class client extends object_client_base {
         }
 
         $this->delete_file($currentpath);
+    }
+
+    /**
+     * Does the storage support pre-signed URLs.
+     *
+     * @return bool
+     */
+    public function support_presigned_urls() {
+        return $this->get_availability() && !empty($this->config) && $this->is_configured($this->config);
     }
 
     /**
@@ -254,7 +430,8 @@ class client extends object_client_base {
     public function test_connection(): stdClass {
         // Try to create a file.
         try {
-            $this->api->put_blob_async('connection_check_test', Utils::streamFor('test contents'), hex2bin(md5('test contents')));
+            $promise = $this->api->put_blob_async('connection_check_test', Utils::streamFor('test contents'), hex2bin(md5('test contents')));
+            $promise->wait();
         } catch (Throwable $e) {
             return (object) [
                 'success' => false,
@@ -299,33 +476,53 @@ class client extends object_client_base {
      * @return admin_settingpage
      */
     public function define_client_section($settings, $config) {
+        $updatedcallback = function() {
+            $this->userdelegationservice->invalidate_cache();
+        };
+
         $settings->add(new \admin_setting_heading(
             'tool_objectfs/azure',
             new \lang_string('settings:azure:header', 'tool_objectfs'),
             ''
         ));
 
-        $settings->add(new \admin_setting_configtext(
+        $setting = new \admin_setting_configtext(
             'tool_objectfs/azure_accountname',
             new \lang_string('settings:azure:accountname', 'tool_objectfs'),
             new \lang_string('settings:azure:accountname_help', 'tool_objectfs'),
             ''
-        ));
+        );
+        $setting->set_updatedcallback($updatedcallback);
+        $settings->add($setting);
 
-        $settings->add(new \admin_setting_configtext(
+        $setting = new \admin_setting_configtext(
             'tool_objectfs/azure_container',
             new \lang_string('settings:azure:container', 'tool_objectfs'),
             new \lang_string('settings:azure:container_help', 'tool_objectfs'),
             ''
-        ));
+        );
+        $setting->set_updatedcallback($updatedcallback);
+        $settings->add($setting);
 
-        $settings->add(new \admin_setting_configpasswordunmask(
+        $setting = new \admin_setting_configpasswordunmask(
             'tool_objectfs/azure_sastoken',
             new \lang_string('settings:azure:sastoken', 'tool_objectfs'),
             new \lang_string('settings:azure:sastoken_help', 'tool_objectfs'),
             ''
-        ));
+        );
+        $setting->set_updatedcallback($updatedcallback);
+        $settings->add($setting);
+
+        $setting = new \admin_setting_configtext(
+            'tool_objectfs/azure_signedurls_manageditentity_clientid',
+            new \lang_string('settings:azure:signedurls_manageditentity_clientid', 'tool_objectfs'),
+            new \lang_string('settings:azure:signedurls_manageditentity_clientid_help', 'tool_objectfs'),
+            '',
+        );
+        $setting->set_updatedcallback($updatedcallback);
+        $settings->add($setting);
 
         return $settings;
     }
+
 }

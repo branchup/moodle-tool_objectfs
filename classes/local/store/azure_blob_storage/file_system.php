@@ -36,4 +36,13 @@ class file_system extends object_file_system {
     protected function initialise_external_client($config) {
         return new client($config);
     }
+
+    /**
+     * Whether the file system supports presigned URLs.
+     *
+     * @return bool
+     */
+    public function supports_presigned_urls() {
+        return true;
+    }
 }
