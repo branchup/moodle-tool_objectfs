@@ -515,11 +515,12 @@ abstract class object_file_system extends \file_system_filedir {
      * @throws \coding_exception
      */
     public function xsendfile_file(stored_file $file): bool {
+        $contenthash = $file->get_contenthash();
+
         if (!$this->is_configured()) {
-            return parent::xsendfile_file($file);
+            return $this->xsendfile_locally_by_hash($contenthash);
         }
 
-        $contenthash = $file->get_contenthash();
         if (
             $this->presigned_url_configured() &&
             $this->presigned_url_should_redirect_file($file) &&
@@ -536,7 +537,7 @@ abstract class object_file_system extends \file_system_filedir {
             return $this->externalclient->proxy_range_request($file, $ranges);
         }
 
-        return false;
+        return $this->xsendfile_locally_by_hash($contenthash);
     }
 
     /**
@@ -552,7 +553,7 @@ abstract class object_file_system extends \file_system_filedir {
      */
     public function xsendfile($contenthash) {
         if (!$this->is_configured()) {
-            return parent::xsendfile($contenthash);
+            return $this->xsendfile_locally_by_hash($contenthash);
         }
         $headers = headers_list();
         if (
@@ -562,7 +563,25 @@ abstract class object_file_system extends \file_system_filedir {
         ) {
             return $this->redirect_to_presigned_url($contenthash, $headers);
         }
-        return false;
+
+        return $this->xsendfile_locally_by_hash($contenthash);
+    }
+
+    /**
+     * Serve local file content using X-Sendfile header, if possible.
+     *
+     * We cannot call parent::xsendfile or parent::xsendfile_file because they will
+     * inevitably call self::get_remote_path_from_hash which won't match with a local file.
+     *
+     * @param string $contenthash The content hash of the file to be served
+     * @return bool success
+     */
+    protected function xsendfile_locally_by_hash($contenthash) {
+        global $CFG;
+        require_once($CFG->libdir . "/xsendfilelib.php");
+
+        // No need to check if the file is present locally, this will be done by xsendfile.
+        return xsendfile($this->get_local_path_from_hash($contenthash));
     }
 
     /**
