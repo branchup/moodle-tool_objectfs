@@ -132,7 +132,7 @@ class client extends object_client_base {
             'rsct' => $rsct,
         ];
         $stringtosign = implode("\n", $parts);
-        $signature = base64_encode(hash_hmac('sha256', $stringtosign, $signingkey->value, true));
+        $signature = base64_encode(hash_hmac('sha256', $stringtosign, base64_decode($signingkey->value), true));
 
         $qs = http_build_query([
             'sp' => $sp,
