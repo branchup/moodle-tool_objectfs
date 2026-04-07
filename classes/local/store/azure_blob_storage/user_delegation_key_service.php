@@ -35,14 +35,17 @@ class user_delegation_key_service {
     protected $azureaccount;
     /** @var managed_identity_auth $managedidentityauth Managed identity authentication */
     protected $managedidentityauth;
+    /** @var string $apiversion API version */
+    protected $apiversion;
     /** @var object|null|false $key The user delegation key */
     protected $key;
     /** @var string $isodateformat ISO date format */
     protected $isodateformat = 'Y-m-d\TH:i:s\Z';
 
-    public function __construct(string $azureaccount, managed_identity_auth $managedidentityauth) {
+    public function __construct(string $azureaccount, managed_identity_auth $managedidentityauth, string $apiversion) {
         $this->azureaccount = $azureaccount;
         $this->managedidentityauth = $managedidentityauth;
+        $this->apiversion = $apiversion;
     }
 
     /**
@@ -99,7 +102,7 @@ class user_delegation_key_service {
         $curl->setHeader('Authorization: Bearer ' . $accesstoken);
         $curl->setHeader('Content-Type: application/xml');
         $curl->setHeader('x-ms-date: ' . $utcnow->format('D, d M Y H:i:s \\G\\M\\T'));
-        $curl->setHeader('x-ms-version: 2026-02-06');
+        $curl->setHeader('x-ms-version: ' . $this->apiversion);
 
         $requesturl = $url . '?' . http_build_query($qs, '', '&');
         $response = $curl->post($requesturl, $body);

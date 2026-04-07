@@ -46,6 +46,8 @@ class client extends object_client_base {
     protected api $api;
     /** @var user_delegation_key_service $userdelegationservice User delegation key service */
     protected user_delegation_key_service $userdelegationservice;
+    /** @var string $apiversion API version */
+    protected $apiversion = '2020-12-06';
 
     /**
      * Creates object client
@@ -67,7 +69,8 @@ class client extends object_client_base {
         $signedurlsmanageditentityclientid = $config->azure_signedurls_manageditentity_clientid ?? null;
         $this->userdelegationservice = new user_delegation_key_service(
             $config->azure_accountname,
-            new managed_identity_auth('https://storage.azure.com/', $signedurlsmanageditentityclientid ?: null)
+            new managed_identity_auth('https://storage.azure.com/', $signedurlsmanageditentityclientid ?: null),
+            $this->apiversion
         );
     }
 
@@ -77,7 +80,7 @@ class client extends object_client_base {
         $expirests = $this->get_expiration_time($now->getTimestamp(), manager::get_header($headers, 'Expires'));
 
         $dtformat = 'Y-m-d\TH:i:s\Z';
-        $sv = '2020-12-06';
+        $sv = $this->apiversion;
         $sp = 'r';
         $st = $now->sub(new DateInterval('PT5M'))->format($dtformat);
         $se = $now->setTimestamp($expirests)->format($dtformat);
@@ -88,11 +91,11 @@ class client extends object_client_base {
         $container = $this->config->azure_container;
         $canonicalizedResource = "/blob/$account/$container/$blobpath";
 
-        $rscc = $headers['cache-control'] ?? '';
-        $rscd = $headers['content-disposition'] ?? '';
-        $rsce = $headers['content-encoding'] ?? '';
-        $rscl = $headers['content-language'] ?? '';
-        $rsct = $headers['content-type'] ?? '';
+        $rscc = manager::get_header($headers, 'Cache-Control');
+        $rscd = manager::get_header($headers, 'Content-Disposition');
+        $rsce = manager::get_header($headers, 'Content-Encoding');
+        $rscl = manager::get_header($headers, 'Content-Language');
+        $rsct = manager::get_header($headers, 'Content-Type');
 
         $signingkey = $this->userdelegationservice->get_signing_key();
         $skoid = $signingkey->signedoid;
