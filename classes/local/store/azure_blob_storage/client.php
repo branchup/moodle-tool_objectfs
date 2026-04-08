@@ -134,6 +134,10 @@ class client extends object_client_base {
         $stringtosign = implode("\n", $parts);
         $signature = base64_encode(hash_hmac('sha256', $stringtosign, base64_decode($signingkey->value), true));
 
+        // TODO Remove.
+        mtrace(json_encode(['parts' => $parts, 'stringtosign' => $stringtosign, 'signature' => $signature]));
+        mtrace(json_encode(['signingkey' => $signingkey->value]));
+
         $qs = http_build_query([
             'sp' => $sp,
             'st' => $st,
@@ -154,6 +158,9 @@ class client extends object_client_base {
             'rsct' => $rsct,
             'sig' => $signature,
         ], '', '&');
+
+        // TODO Remove.
+        mtrace(json_encode(['qs' => $qs, 'expires' => $expirests]));
 
         return ['qs' => $qs, 'expires' => $expirests];
     }
@@ -176,6 +183,10 @@ class client extends object_client_base {
 
         $baseurl = 'https://' . rawurlencode($account) . '.blob.core.windows.net/' .
             rawurlencode($container) . '/' . $encodedpath;
+
+        // TODO Remove.
+        mtrace(json_encode(['baseurl' => $baseurl, 'container' => $container, 'encodedpath' => $encodedpath]));
+
         ['qs' => $qs, 'expires' => $expires] = $this->generate_blob_sas_query_parameters($key, $headers);
         $url = $baseurl . '?' . $qs;
 

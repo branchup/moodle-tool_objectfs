@@ -142,6 +142,9 @@ class user_delegation_key_service {
      * @return \stdClass|null
      */
     protected function get_saved_key(): ?\stdClass {
+        // TODO Remove.
+        return null;
+
         $savedkey = get_config('tool_objectfs', 'azure_blob_storage_user_delegation_key');
         if (!$savedkey) {
             return null;
@@ -163,6 +166,9 @@ class user_delegation_key_service {
      * @param object $key
      */
     protected function save_key(object $key) {
+        // TODO Remove.
+        return;
+
         set_config('azure_blob_storage_user_delegation_key', json_encode($key));
     }
 
